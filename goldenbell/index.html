@@ -826,22 +826,24 @@ function normGame(g){
 S.game = normGame();
 const SWEEP_KEY = 'goldenbell_sweep';
 /* ---------- 오래된 방 자동 정리 (저장 용량 관리) ----------
-   교사가 방에 들어올 때 하루 한 번만 실행해요. 지금 수업 중인 방은 건드리지 않아요.
+   교사가 방에 들어올 때 (정리는 하루 한 번만) 실행해요. 지금 수업 중인 방은 건드리지 않아요.
    지우는 방: ① 닫힌 지 10분 넘은 방  ② 12시간 넘게 진행이 없던 방  ③ 기록 시간이 없고 접속자도 없는 옛날 방 */
 async function sweepOldRooms(keepKey){
   if (!FIREBASE_CONFIG || DEMO) return;
   try {
+    const root = FIREBASE_CONFIG.databaseURL.replace(/\/$/, '') + '/oxplaza';
+    // 규칙상 방 목록 전체는 못 읽어서, 교사가 연 방을 _index 에 적어 두고 그 목록으로 정리해요
+    await fetch(`${root}/_index/${keepKey}.json`, {method:'PUT', body:JSON.stringify(Date.now())});
     const last = +localStorage.getItem(SWEEP_KEY) || 0;
     if (Date.now() - last < 20*3600*1000) return;
     localStorage.setItem(SWEEP_KEY, String(Date.now()));
-    const root = FIREBASE_CONFIG.databaseURL.replace(/\/$/, '') + '/oxplaza';
-    const get = async p => { const r = await fetch(`${root}/${p}.json?shallow=true`); return r.ok ? r.json() : null; };
-    const keys = Object.keys((await get('')) || {}).filter(k => k !== keepKey).slice(0, 80);
+    const get = async p => { const r = await fetch(`${root}/${p}.json?shallow=true`); if (!r.ok) return null; const j = await r.json(); return j && j.error ? null : j; };
+    const keys = Object.keys((await get('_index')) || {}).filter(k => k !== keepKey && k !== '_index').slice(0, 80);
     const now = Date.now(); let n = 0;
     for (const k of keys){
       const [up, closed, players] = await Promise.all([get(`${k}/game/updatedAt`), get(`${k}/game/closed`), get(`${k}/players`)]);
       const stale = (closed && now - closed > 10*60*1000) || (up && now - up > 12*3600*1000) || (!up && !players);
-      if (stale){ await fetch(`${root}/${k}.json`, {method:'DELETE'}); n++; }
+      if (stale){ await fetch(`${root}/${k}.json`, {method:'DELETE'}); await fetch(`${root}/_index/${k}.json`, {method:'DELETE'}); n++; }
     }
     if (n) console.log(`[정리] 오래된 방 ${n}개를 지웠어요`);
   } catch (e) { console.warn('오래된 방 정리 실패', e); }
