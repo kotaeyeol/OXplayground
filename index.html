@@ -703,13 +703,35 @@ function normGame(g){
     allRevive: !!g.allRevive, survivors: g.survivors ?? null, outCount: g.outCount || 0,
     winners: g.winners || null, winnerIds: g.winnerIds || {}, autoEndAt: g.autoEndAt || 0, notice: g.notice || null, closed: g.closed || 0,
     picks: g.picks || {}, pickN: g.pickN || {}, lockOut: g.lockOut || 0,
-    qtype: g.qtype === 'mc' ? 'mc' : 'ox', opts: Array.isArray(g.opts) ? g.opts : []
+    qtype: g.qtype === 'mc' ? 'mc' : 'ox', opts: Array.isArray(g.opts) ? g.opts : [], updatedAt: g.updatedAt || 0
   };
 }
 S.game = normGame();
+const SWEEP_KEY = 'oxplaza_sweep';
+/* ---------- 오래된 방 자동 정리 (저장 용량 관리) ----------
+   교사가 방에 들어올 때 하루 한 번만 실행해요. 지금 수업 중인 방은 건드리지 않아요.
+   지우는 방: ① 닫힌 지 10분 넘은 방  ② 12시간 넘게 진행이 없던 방  ③ 기록 시간이 없고 접속자도 없는 옛날 방 */
+async function sweepOldRooms(keepKey){
+  if (!FIREBASE_CONFIG || DEMO) return;
+  try {
+    const last = +localStorage.getItem(SWEEP_KEY) || 0;
+    if (Date.now() - last < 20*3600*1000) return;
+    localStorage.setItem(SWEEP_KEY, String(Date.now()));
+    const root = FIREBASE_CONFIG.databaseURL.replace(/\/$/, '') + '/oxplaza';
+    const get = async p => { const r = await fetch(`${root}/${p}.json?shallow=true`); return r.ok ? r.json() : null; };
+    const keys = Object.keys((await get('')) || {}).filter(k => k !== keepKey).slice(0, 80);
+    const now = Date.now(); let n = 0;
+    for (const k of keys){
+      const [up, closed, players] = await Promise.all([get(`${k}/game/updatedAt`), get(`${k}/game/closed`), get(`${k}/players`)]);
+      const stale = (closed && now - closed > 10*60*1000) || (up && now - up > 12*3600*1000) || (!up && !players);
+      if (stale){ await fetch(`${root}/${k}.json`, {method:'DELETE'}); n++; }
+    }
+    if (n) console.log(`[정리] 오래된 방 ${n}개를 지웠어요`);
+  } catch (e) { console.warn('오래된 방 정리 실패', e); }
+}
 
 function setGame(g){              // 교사만 호출
-  g = normGame(g);
+  g = normGame(g); g.updatedAt = S.net.now();          // 마지막 진행 시각 (오래된 방 정리에 씀)
   S.net.putGame(clean(g));
   applyGame(g);
 }
@@ -2253,7 +2275,10 @@ $('goT').onclick = async () => {
     await connect(room, true);
     S.readyAt = performance.now() + 3000;
     if (DEMO) setGame(normGame());           // 데모: 새 방 시작
-    else setTimeout(() => { if (!S.gotGame || S.game.closed) setGame(normGame()); S.gotGame = true; }, 1500);
+    else setTimeout(async () => {
+      if (!S.gotGame || S.game.closed){ try { await S.net.clearRoom(); } catch {} setGame(normGame()); }   // 닫혔던 방은 깨끗이 비우고 새로 시작
+      S.gotGame = true; sweepOldRooms(room);
+    }, 1500);
     loadMyBank(); renderBank();
     $('tRoom').textContent = room;
     $('tQR').src = 'https://api.qrserver.com/v1/create-qr-code/?size=300x300&margin=6&data=' + encodeURIComponent(studentLink());
